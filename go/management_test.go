@@ -58,6 +58,14 @@ func TestManagementRequests(t *testing.T) {
 			}, want: &BackupTask{ID: "b2", Database: "plant/A", Kind: "incremental", BaseBackupID: "b1", Chainable: true, State: "running"}},
 		{name: "backup status", method: "GET", path: "/databases/plant%2FA/backups/b%2F1", response: `{"backup_id":"b/1","database":"plant/A","kind":"full","state":"succeeded","size_bytes":9007199254740993,"expires_at":"2026-12-19T09:00:00Z","download":"/file"}`, status: 200,
 			call: func(c *Client) (any, error) { return c.GetBackup(context.Background(), "plant/A", "b/1") }, want: &BackupTask{ID: "b/1", Database: "plant/A", Kind: "full", State: "succeeded", SizeBytes: 9007199254740993, ExpiresAt: timePointer(time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)), Download: "/file"}},
+		{name: "backup list", method: "GET", path: "/databases/plant%2FA/backups", response: `{"backups":[{"backup_id":"b2","database":"plant/A","kind":"full","state":"running","created_at":"2026-12-19T08:01:00Z"},{"backup_id":"b1","database":"plant/A","kind":"full","state":"succeeded","created_at":"2026-12-19T08:00:00.123456789Z","completed_at":"2026-12-19T08:00:01Z","expires_at":"2026-12-19T09:00:01Z","size_bytes":9007199254740993,"download":"/file"}]}`, status: 200,
+			call: func(c *Client) (any, error) { return c.ListBackups(context.Background(), "plant/A") },
+			want: []BackupTask{
+				{ID: "b2", Database: "plant/A", Kind: "full", State: "running", CreatedAt: time.Date(2026, 12, 19, 8, 1, 0, 0, time.UTC)},
+				{ID: "b1", Database: "plant/A", Kind: "full", State: "succeeded", CreatedAt: time.Date(2026, 12, 19, 8, 0, 0, 123456789, time.UTC), CompletedAt: timePointer(time.Date(2026, 12, 19, 8, 0, 1, 0, time.UTC)), ExpiresAt: timePointer(time.Date(2026, 12, 19, 9, 0, 1, 0, time.UTC)), SizeBytes: 9007199254740993, Download: "/file"},
+			}},
+		{name: "empty backup list", method: "GET", path: "/databases/plant%2FA/backups", response: `{"backups":[]}`, status: 200,
+			call: func(c *Client) (any, error) { return c.ListBackups(context.Background(), "plant/A") }, want: []BackupTask{}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -105,6 +113,7 @@ func managementCalls(ctx context.Context) map[string]func(*Client) error {
 		"compaction status": func(c *Client) error { _, err := c.GetCompaction(ctx, "db", "1"); return err },
 		"start backup":      func(c *Client) error { _, err := c.StartBackup(ctx, "db", BackupRequest{}); return err },
 		"backup status":     func(c *Client) error { _, err := c.GetBackup(ctx, "db", "b"); return err },
+		"backup list":       func(c *Client) error { _, err := c.ListBackups(ctx, "db"); return err },
 		"direct backup":     func(c *Client) error { _, err := c.Backup(ctx, "db", io.Discard); return err },
 		"backup file info":  func(c *Client) error { _, err := c.GetBackupFileInfo(ctx, "db", "b"); return err },
 		"download": func(c *Client) error {

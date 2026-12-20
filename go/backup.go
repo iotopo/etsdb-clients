@@ -32,6 +32,8 @@ type BackupTask struct {
 	SizeBytes    int64      `json:"size_bytes,omitempty"`
 	Download     string     `json:"download,omitempty"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	CompletedAt  *time.Time `json:"completed_at,omitempty"`
 }
 
 // BackupFileInfo describes a completed backup file. SizeBytes is -1 if unknown.
@@ -64,6 +66,18 @@ func (c *Client) GetBackup(ctx context.Context, database, backupID string) (*Bac
 		return nil, err
 	}
 	return &response, nil
+}
+
+// ListBackups returns unexpired tasks for the current database instance,
+// ordered by creation time from newest to oldest by the server.
+func (c *Client) ListBackups(ctx context.Context, database string) ([]BackupTask, error) {
+	var response struct {
+		Backups []BackupTask `json:"backups"`
+	}
+	if err := c.do(ctx, http.MethodGet, []string{"databases", database, "backups"}, nil, nil, &response); err != nil {
+		return nil, err
+	}
+	return response.Backups, nil
 }
 
 // Backup creates a synchronous full backup and streams it to destination.
