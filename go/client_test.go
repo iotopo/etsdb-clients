@@ -2,6 +2,7 @@ package etsdb
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,61 @@ import (
 	"testing"
 	"time"
 )
+
+type wrappedDefaultTransport struct {
+	http.RoundTripper
+}
+
+func TestCustomDefaultTransport(t *testing.T) {
+	original := http.DefaultTransport
+	http.DefaultTransport = wrappedDefaultTransport{original}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintln(w, `{"status":"ok"}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.httpClient.Transport != http.DefaultTransport {
+		t.Fatal("custom default transport was not preserved")
+	}
+	if err := client.Health(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if client, err := NewClient(Config{BaseURL: server.URL, InsecureSkipVerify: true}); err == nil || client != nil {
+		t.Fatalf("unsupported TLS override: client=%v err=%v", client, err)
+	}
+	customClient := server.Client()
+	if client, err := NewClient(Config{BaseURL: server.URL, HTTPClient: customClient, InsecureSkipVerify: true}); err != nil || client.httpClient != customClient {
+		t.Fatalf("explicit HTTP client: client=%v err=%v", client, err)
+	}
+}
+
+func TestDefaultTransportTLSConfigIsCloned(t *testing.T) {
+	original := http.DefaultTransport
+	transport := original.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{ServerName: "etsdb.example", MinVersion: tls.VersionTLS12}
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	client, err := NewClient(Config{BaseURL: "https://etsdb.example", InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned := client.httpClient.Transport.(*http.Transport)
+	if cloned == transport || cloned.TLSClientConfig == transport.TLSClientConfig {
+		t.Fatal("default transport or TLS config was shared")
+	}
+	if !cloned.TLSClientConfig.InsecureSkipVerify || cloned.TLSClientConfig.ServerName != "etsdb.example" || cloned.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("TLS settings not preserved: %+v", cloned.TLSClientConfig)
+	}
+	if transport.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("default TLS settings were mutated")
+	}
+}
 
 func TestWriteEscapesDatabaseAndUsesBearerToken(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -186,14 +187,79 @@ func TestRestoreKeepsCallerReaderOpen(t *testing.T) {
 
 type blockedUploadReader struct {
 	*io.PipeReader
-	started chan struct{}
-	once    sync.Once
-	closes  atomic.Int32
+	started  chan struct{}
+	once     sync.Once
+	closes   atomic.Int32
+	returned chan struct{}
 }
 
 func (r *blockedUploadReader) Read(p []byte) (int, error) {
+	if r.returned != nil {
+		defer close(r.returned)
+	}
 	r.once.Do(func() { close(r.started) })
 	return r.PipeReader.Read(p)
+}
+
+func TestUploadInterruptsReaderOnEarlyResponse(t *testing.T) {
+	for _, operation := range []string{"restore", "append"} {
+		for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusRequestEntityTooLarge, 0} {
+			t.Run(fmt.Sprintf("%s/%d", operation, status), func(t *testing.T) {
+				reader, writer := io.Pipe()
+				source := &blockedUploadReader{PipeReader: reader, started: make(chan struct{}), returned: make(chan struct{})}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-source.started:
+					case <-r.Context().Done():
+						return
+					}
+					if status == 0 {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_ = conn.Close()
+						return
+					}
+					w.Header().Set("Connection", "close")
+					w.WriteHeader(status)
+					w.(http.Flusher).Flush()
+				}))
+				t.Cleanup(func() {
+					_ = reader.Close()
+					_ = writer.Close()
+					server.Close()
+				})
+				client, err := NewClient(Config{BaseURL: server.URL, Timeout: 3 * time.Second})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if operation == "restore" {
+					err = client.Restore(context.Background(), "db", source)
+				} else {
+					_, err = client.AppendRestoreUpload(context.Background(), "db", "upload", 0, source)
+				}
+				if err == nil || errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected early failure, got %v", err)
+				}
+				if status != 0 {
+					var apiErr *APIError
+					if !errors.As(err, &apiErr) || apiErr.StatusCode != status {
+						t.Fatalf("API error = %v, want status %d", err, status)
+					}
+				}
+				if got := source.closes.Load(); got != 1 {
+					t.Fatalf("source Close calls = %d, want 1 before return", got)
+				}
+				select {
+				case <-source.returned:
+				case <-time.After(time.Second):
+					t.Fatal("upload reader remained blocked after request failure")
+				}
+			})
+		}
+	}
 }
 
 func (r *blockedUploadReader) Close() error {

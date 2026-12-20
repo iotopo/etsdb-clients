@@ -43,7 +43,12 @@ client adds `/etsdb/api/v1`. Supply either `BearerToken` or `Username` and
 headers can also be configured.
 For a client-created transport, `InsecureSkipVerify: true` disables TLS
 certificate verification. Use it only when that behavior is intended. It does
-not change TLS settings on a custom `HTTPClient`.
+not change TLS settings on a custom `HTTPClient`. A custom `http.DefaultTransport`
+is preserved; to override its TLS verification, supply a configured `HTTPClient`.
+
+Restore uploads leave fully consumed sources open. If an upload ends early,
+including a server rejection, the client closes an `io.ReadCloser` source to
+interrupt any pending read.
 
 `WriteBatch` sends all points in one request. The ETSDB API commits that batch
 atomically and does not split oversized batches. Set a point's timestamp to

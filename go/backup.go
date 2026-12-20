@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -158,18 +159,24 @@ func (c *Client) transfer(ctx context.Context, method string, segments []string,
 		defer cancelHTTPTimeout()
 	}
 	if source, ok := body.(io.ReadCloser); ok {
+		upload := &uploadReader{source: source}
 		closed := make(chan struct{})
 		stopClosing := context.AfterFunc(requestContext, func() {
 			_ = source.Close()
 			close(closed)
 		})
 		defer func() {
-			if !stopClosing() {
+			if stopClosing() {
+				if !upload.exhausted.Load() {
+					_ = source.Close()
+				}
+			} else {
 				<-closed
 			}
 		}()
-		// Keep the source open on normal completion. Cancellation closes it above.
-		body = struct{ io.Reader }{body}
+		// Keep fully consumed sources open. Early responses and transport errors
+		// must also interrupt Read, even when the request context is still live.
+		body = upload
 	}
 	request, err := c.newBodyRequest(requestContext, method, segments, nil, body, "", "application/octet-stream")
 	if err != nil {
@@ -198,4 +205,19 @@ func (c *Client) transfer(ctx context.Context, method string, segments []string,
 		}
 	}
 	return nil
+}
+
+// uploadReader tracks completion without giving the transport ownership of the
+// caller's Close method. Read runs in the transport's goroutine.
+type uploadReader struct {
+	source    io.Reader
+	exhausted atomic.Bool
+}
+
+func (r *uploadReader) Read(p []byte) (int, error) {
+	n, err := r.source.Read(p)
+	if err == io.EOF {
+		r.exhausted.Store(true)
+	}
+	return n, err
 }

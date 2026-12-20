@@ -31,6 +31,7 @@ type Config struct {
 	Headers     http.Header
 	// InsecureSkipVerify disables TLS certificate verification when the client
 	// creates its own HTTP transport. It has no effect with a custom HTTPClient.
+	// With a custom http.DefaultTransport, supply a configured HTTPClient instead.
 	InsecureSkipVerify bool
 }
 
@@ -57,9 +58,18 @@ func NewClient(config Config) (*Client, error) {
 
 	httpClient := config.HTTPClient
 	if httpClient == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		if config.InsecureSkipVerify {
-			transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		transport := http.DefaultTransport
+		if standard, ok := transport.(*http.Transport); ok {
+			cloned := standard.Clone()
+			if config.InsecureSkipVerify {
+				if cloned.TLSClientConfig == nil {
+					cloned.TLSClientConfig = &tls.Config{}
+				}
+				cloned.TLSClientConfig.InsecureSkipVerify = true
+			}
+			transport = cloned
+		} else if config.InsecureSkipVerify {
+			return nil, errors.New("etsdb: InsecureSkipVerify requires a standard http.DefaultTransport; supply a configured HTTPClient for a custom transport")
 		}
 		httpClient = &http.Client{Transport: transport}
 	}

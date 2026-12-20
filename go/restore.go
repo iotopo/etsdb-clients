@@ -32,8 +32,9 @@ type RestoreUpload struct {
 	State     string
 }
 
-// Restore streams a full backup into a new database. Source stays open on normal
-// completion. Cancellation or timeout closes an io.ReadCloser to interrupt Read.
+// Restore streams a full backup into a new database. A fully consumed source
+// stays open on normal completion. Early termination, cancellation, or timeout
+// closes an io.ReadCloser to interrupt Read.
 // A blocking source without Close must support cancellation in its Read method.
 // Use resumable uploads for large files or incremental chains.
 func (c *Client) Restore(ctx context.Context, database string, source io.Reader) error {
@@ -99,9 +100,10 @@ func (c *Client) GetRestoreUpload(ctx context.Context, database, uploadID string
 }
 
 // AppendRestoreUpload sends one chunk at the last acknowledged offset.
-// source must end at the chunk boundary and stays open on normal completion.
-// Cancellation or timeout closes an io.ReadCloser to interrupt Read. A blocking
-// source without Close must support cancellation in its Read method.
+// source must end at the chunk boundary and stays open when fully consumed.
+// Early termination, cancellation, or timeout closes an io.ReadCloser to
+// interrupt Read. A blocking source without Close must support cancellation
+// in its Read method.
 // Concurrent appends to the same session are rejected by the server.
 func (c *Client) AppendRestoreUpload(ctx context.Context, database, uploadID string, offset int64, source io.Reader) (*RestoreUpload, error) {
 	if offset < 0 || source == nil {
