@@ -20,7 +20,7 @@ import (
 )
 
 client, err := etsdb.NewClient(etsdb.Config{
-	BaseURL:     "http://localhost:8080",
+	BaseURL:     "http://127.0.0.1:8381",
 	BearerToken: token,
 })
 if err != nil {
@@ -49,6 +49,52 @@ is preserved; to override its TLS verification, supply a configured `HTTPClient`
 Restore uploads leave fully consumed sources open. If an upload ends early,
 including a server rejection, the client closes an `io.ReadCloser` source to
 interrupt any pending read.
+
+## Built-in user management
+
+`GetCapabilities` reports whether the server uses built-in user management.
+`Authentication.Required` is a pointer: false means an uninitialized built-in
+Store, true means credentials are required, and nil means host-controlled
+authentication. Unsupported endpoints return `*APIError` with status 404;
+authentication failures are not treated as unsupported capabilities.
+
+For first-time setup, create an anonymous client and initialize the administrator:
+
+```go
+anonymous, err := etsdb.NewClient(etsdb.Config{BaseURL: "http://127.0.0.1:8381"})
+if err != nil {
+    return err
+}
+created, err := anonymous.InitializeAuth(ctx, "admin")
+if err != nil {
+    return err
+}
+client, err := etsdb.NewClient(etsdb.Config{
+    BaseURL: "http://127.0.0.1:8381",
+    BearerToken: created.Secret,
+})
+```
+
+Save the returned secret for later sessions. Initialization generates a Token
+on the server and returns it once. It does not change the client's credentials.
+The client does not automatically retry initialization or identity mutations.
+
+| Method | Operation |
+| --- | --- |
+| `GetCurrentIdentity` | Current user and Token metadata |
+| `ListUsers`, `GetUser` | Paginated users and individual user details |
+| `CreateUser`, `UpdateUser`, `DeleteUser` | Create, edit, disable or delete users |
+| `SetUserGrants` | Replace the user's role grants |
+| `ListUserTokens`, `CreateUserToken`, `RevokeUserToken` | Token metadata, creation and revocation |
+
+Pass `ListUsersOptions{After: page.Next}` to continue pagination. User edits,
+grant replacement and deletion require the latest user version. Update fields
+use pointers to distinguish omission from empty strings and false. A 409
+response can indicate a stale version, a duplicate name, or protection of the
+last usable administrator credential; refresh the user before editing again.
+Only creation responses contain Token secrets; reads expose neither secrets
+nor hashes. `CreateUserTokenRequest.ExpiresAt` is optional. User and Token IDs
+are encoded as individual URL path segments.
 
 `WriteBatch` sends all points in one request. The ETSDB API commits that batch
 atomically and does not split oversized batches. Set a point's timestamp to
